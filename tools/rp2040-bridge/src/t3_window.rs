@@ -9,10 +9,10 @@
 #[cfg(windows)]
 mod native {
     use std::ffi::c_void;
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::thread;
     use std::time::Duration;
 
@@ -27,18 +27,15 @@ mod native {
     const VK_SHIFT: u8 = 0x10;
     const VK_CONTROL: u8 = 0x11;
     const VK_MENU: u8 = 0x12;
-    const VK_ESCAPE: u8 = 0x1B;
     const VK_B: u8 = 0x42;
     const VK_C: u8 = 0x43;
     const VK_F: u8 = 0x46;
-    const VK_H: u8 = 0x48;
     const VK_J: u8 = 0x4A;
     const VK_K: u8 = 0x4B;
     const VK_M: u8 = 0x4D;
     const VK_P: u8 = 0x50;
     const VK_S: u8 = 0x53;
     const VK_U: u8 = 0x55;
-    const VK_LWIN: u8 = 0x5B;
     const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
     const SW_MINIMIZE: i32 = 6;
     const SW_RESTORE: i32 = 9;
@@ -108,12 +105,30 @@ mod native {
         score: u64,
     }
 
-    /// Whether the last press opened Windows dictation in T3 Code.
-    static DICTATION_ACTIVE: AtomicBool = AtomicBool::new(false);
+    /// Window where this bridge invoked T3's Start voice input control.
+    static VOICE_INPUT_WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+    enum ComposerAction {
+        Submit,
+        StartVoice,
+        FinishVoice,
+    }
+
+    fn is_t3_window(window: Hwnd) -> bool {
+        let mut process_id = 0;
+        if window != 0 {
+            unsafe { GetWindowThreadProcessId(window, &mut process_id) };
+        }
+        process_id != 0 && process_is_t3_desktop(process_id)
+    }
+
+    fn foreground_t3_window() -> Option<Hwnd> {
+        let window = unsafe { GetForegroundWindow() };
+        is_t3_window(window).then_some(window)
+    }
 
     pub fn is_foreground() -> Result<bool, String> {
-        let target = find_t3_window()?;
-        Ok(unsafe { GetForegroundWindow() } == target)
+        Ok(foreground_t3_window().is_some())
     }
 
     /// True while T3 Code Desktop has a top-level window.
@@ -122,40 +137,42 @@ mod native {
     }
 
     pub fn microphone_active() -> bool {
-        DICTATION_ACTIVE.load(Ordering::SeqCst)
+        VOICE_INPUT_WINDOW.load(Ordering::SeqCst) != 0
     }
 
     pub fn set_microphone(pressed: bool) -> Result<(), String> {
         if pressed {
-            let target = find_t3_window()?;
-            if unsafe { GetForegroundWindow() } != target {
-                DICTATION_ACTIVE.store(false, Ordering::SeqCst);
-                return Err("the T3 Code window is no longer focused".to_owned());
+            if microphone_active() {
+                return Ok(());
             }
-            focus_composer(target)?;
-            if unsafe { GetForegroundWindow() } != target {
-                DICTATION_ACTIVE.store(false, Ordering::SeqCst);
-                return Err(
-                    "the T3 Code window lost focus while selecting its composer".to_owned(),
-                );
-            }
-            unsafe {
-                key_down(VK_LWIN);
-                tap_key(VK_H);
-                key_up(VK_LWIN);
-            }
-            DICTATION_ACTIVE.store(true, Ordering::SeqCst);
-        } else if DICTATION_ACTIVE.swap(false, Ordering::SeqCst) {
-            unsafe {
-                tap_key(VK_ESCAPE);
+            let target = foreground_t3_window()
+                .ok_or_else(|| "the T3 Code window is no longer focused".to_owned())?;
+            automate_composer(target, ComposerAction::StartVoice)?;
+            VOICE_INPUT_WINDOW.store(target, Ordering::SeqCst);
+        } else {
+            let target = VOICE_INPUT_WINDOW.swap(0, Ordering::SeqCst);
+            if is_t3_window(target) {
+                automate_composer(target, ComposerAction::FinishVoice)?;
             }
         }
         Ok(())
     }
 
-    fn focus_composer(window: Hwnd) -> Result<(), String> {
-        let script =
-            format!("$WindowHandle = {window}\n$AgentName = 'T3 Code'\n{FOCUS_COMPOSER_SCRIPT}");
+    pub fn submit_message() -> Result<(), String> {
+        let target = foreground_t3_window()
+            .ok_or_else(|| "the T3 Code window is no longer focused".to_owned())?;
+        automate_composer(target, ComposerAction::Submit)
+    }
+
+    fn automate_composer(window: Hwnd, action: ComposerAction) -> Result<(), String> {
+        let (action, result) = match action {
+            ComposerAction::Submit => ("submit", "submitted"),
+            ComposerAction::StartVoice => ("start-voice", "voice-started"),
+            ComposerAction::FinishVoice => ("finish-voice", "voice-finished"),
+        };
+        let script = format!(
+            "$WindowHandle = {window}\n$AgentName = 'T3 Code'\n$T3ComposerAction = '{action}'\n{FOCUS_COMPOSER_SCRIPT}"
+        );
         let mut child = Command::new("powershell.exe")
             .args([
                 "-NoProfile",
@@ -177,24 +194,22 @@ mod native {
             .ok_or_else(|| "could not open T3 Code composer automation input".to_owned())?
             .write_all(script.as_bytes())
             .map_err(|error| format!("could not send T3 Code composer automation: {error}"))?;
-        let status = child
-            .wait()
+        let output = child
+            .wait_with_output()
             .map_err(|error| format!("T3 Code composer automation did not finish: {error}"))?;
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        if let Some(mut output) = child.stdout.take() {
-            let _ = output.read_to_string(&mut stdout);
-        }
-        if let Some(mut error) = child.stderr.take() {
-            let _ = error.read_to_string(&mut stderr);
-        }
-        if !status.success() || !stderr.trim().is_empty() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() || !stderr.trim().is_empty() {
             return Err(format!(
                 "T3 Code composer automation failed: {}",
                 stderr.trim()
             ));
         }
-        if stdout.lines().any(|line| line.trim() == "focused") {
+        if stdout
+            .lines()
+            .map(str::trim)
+            .any(|line| line == result || (action == "submit" && line == "no-submit"))
+        {
             Ok(())
         } else {
             Err(format!(
@@ -482,8 +497,8 @@ mod native {
 pub use native::{
     copy_thread_reference, desktop_running, is_foreground, microphone_active, minimize,
     open_usage, pin_thread, request_session_selection, search_projects, set_microphone,
-    settle_thread, show_and_focus, start_new_session, toggle_command_palette, toggle_model_picker,
-    toggle_preview, toggle_sidebar, toggle_terminal,
+    settle_thread, show_and_focus, start_new_session, submit_message, toggle_command_palette,
+    toggle_model_picker, toggle_preview, toggle_sidebar, toggle_terminal,
 };
 
 /// Extracts and validates the bare thread UUID from a `t3:<threadId>` task id.
@@ -534,6 +549,10 @@ pub fn microphone_active() -> bool {
 }
 #[cfg(not(windows))]
 pub fn set_microphone(_pressed: bool) -> Result<(), String> {
+    Err("T3 Code window control is only available on Windows".to_owned())
+}
+#[cfg(not(windows))]
+pub fn submit_message() -> Result<(), String> {
     Err("T3 Code window control is only available on Windows".to_owned())
 }
 #[cfg(not(windows))]

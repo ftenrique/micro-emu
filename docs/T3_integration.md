@@ -46,7 +46,8 @@ The usage strip follows the **last provider pressed** on any task button:
 
 - **Short press** on a T3 Code card selects it on the board, updates the usage source for its provider, and opens that thread in T3 Code Desktop via `t3code://threads/<environmentId>/<threadId>` (with strict alphanumeric/dash ID validation).
 - **Long press** raises T3 Code Desktop, or minimizes it when it is already in the foreground.
-- **Mic** (`ACT10`): while T3 Code Desktop is in the foreground, press focuses the composer and opens Windows dictation (`Win+H`), and release closes dictation (`Esc`).
+- **Mic** (`ACT10`): with T3 Code Desktop in the foreground, hold the button or Crux knob to start T3's native voice input. Release to finish recording and let T3 transcribe into the composer.
+- **Send** (`ACT12`): while T3 Code Desktop is in the foreground, press activates the composer's submit control. T3 applies its current send, queue, or steer behavior.
 - **New task** (`agent.new-task`): when T3 Code Desktop is in the foreground, opens `t3code://new`.
 - **Open / Copy workspace path / Copy prompt / Copy last response**: supported on any selected T3 Code task card (prompt and response copying reads the latest message via `rp2040-bridge --read-t3-message <threadId> user|assistant`).
 - **Search tasks / Open terminal / Model cycle**: on a selected T3 Code card, trigger T3 Code's project search (`Ctrl+Shift+F`), integrated terminal (`Ctrl+J`), and model picker (`Ctrl+Shift+M`).

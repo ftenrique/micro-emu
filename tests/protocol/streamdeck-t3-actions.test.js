@@ -191,3 +191,17 @@ test("bridge wires T3 dictation, window toggle, deep-link selection, provider-aw
   assert.match(usageSource, /pub\(crate\) fn from_task\(agent: crate::routing::AgentId, provider: Option<&str>\) -> Option<Self>/);
   assert.match(daemonSource, /fn task_slot_owners\(\s*slot_count: usize,\s*overrides: Option<Vec<\(usize, AgentId\)>>,\s*\) -> Vec<Option<AgentId>>/);
 });
+
+test("ACT10 starts and finishes native T3 voice input", () => {
+  const t3Window = readFileSync(
+    new URL("../../tools/rp2040-bridge/src/t3_window.rs", import.meta.url), "utf8",
+  );
+  const composer = readFileSync(
+    new URL("../../tools/rp2040-bridge/src/focus_agent_composer.ps1", import.meta.url), "utf8",
+  );
+  assert.match(catalogSource, /id: "micro\.mic".*kind: "encoder-button", index: 2/);
+  assert.match(t3Window, /if pressed \{[\s\S]*automate_composer\(target, ComposerAction::StartVoice\)[\s\S]*VOICE_INPUT_WINDOW\.swap\(0,[\s\S]*automate_composer\(target, ComposerAction::FinishVoice\)/);
+  assert.doesNotMatch(t3Window, /VK_LWIN/);
+  assert.match(composer, /Find-T3Buttons \$root '\^Finish voice input\$'[\s\S]*Invoke-T3Button \$finish\[0\]/);
+  assert.match(composer, /\^Start voice input\$[\s\S]*Find-T3ComposerButton[\s\S]*Invoke-T3Button \$button/);
+});

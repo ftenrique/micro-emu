@@ -1639,7 +1639,9 @@ fn route_task_toggle(
 /// session) the mic key drives Windows dictation into it instead of
 /// ChatGPT/Codex. Returns whether the press/release was handled here.
 fn route_desktop_dictation(pressed: bool) -> bool {
-    let result = if crate::zcode_window::microphone_active()
+    let result = if !pressed && crate::t3_window::microphone_active() {
+        crate::t3_window::set_microphone(pressed)
+    } else if crate::zcode_window::microphone_active()
         || crate::zcode_window::is_foreground().unwrap_or(false)
     {
         crate::zcode_window::set_microphone(pressed)
@@ -1660,6 +1662,18 @@ fn route_desktop_dictation(pressed: bool) -> bool {
     };
     if let Err(error) = result {
         eprintln!("dictation shortcut failed: {error}");
+        crate::diaglog::log(&format!("dictation shortcut failed: {error}"));
+    }
+    true
+}
+
+fn route_t3_send(pressed: bool) -> bool {
+    if !crate::t3_window::is_foreground().unwrap_or(false) {
+        return false;
+    }
+    if pressed && let Err(error) = crate::t3_window::submit_message() {
+        eprintln!("T3 Code send failed: {error}");
+        crate::diaglog::log(&format!("T3 Code send failed: {error}"));
     }
     true
 }
@@ -1976,6 +1990,11 @@ pub(crate) fn poll_controller(bridge: &mut BridgeRuntime, trace: bool) -> Result
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
             for event in events {
+                if let crate::codex::PhysicalEvent::EncoderButton { index: 0, pressed } = &event
+                    && route_t3_send(*pressed)
+                {
+                    continue;
+                }
                 if let crate::codex::PhysicalEvent::EncoderButton { index: 2, pressed } =
                     event.clone()
                 {
@@ -2148,6 +2167,11 @@ fn route_task_device_events(
         .map(|d| d.as_millis())
         .unwrap_or(0);
     for event in events {
+        if let crate::codex::PhysicalEvent::EncoderButton { index: 0, pressed } = &event
+            && route_t3_send(*pressed)
+        {
+            continue;
+        }
         if let crate::codex::PhysicalEvent::EncoderButton { index: 2, pressed } = event.clone() {
             if route_desktop_dictation(pressed) {
                 continue;
